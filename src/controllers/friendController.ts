@@ -14,6 +14,7 @@ import {
 import { getRelationTypeRegistry, pickTranslationLabel, type RelationTypeRegistry } from '../services/relationTypeRegistry';
 import { badRequest, forbidden, notFound, unauthenticated } from '../lib/errors';
 import { createLogger } from '../lib/logger';
+import { codeOfReaderOnRow, personName, relationLabelFor } from '../services/relationNotificationText';
 import { resolveBirthday } from '../utils/birthday';
 import { RELATION_USER_SELECT, assertSourceNodeOwned } from './relationController';
 import {
@@ -455,6 +456,7 @@ export const approveFriend = async (req: AuthRequest, res: Response) => {
         createdById: true,
         status: true,
         category: true,
+        relationTypeCode: true,
         hiddenByUserIds: true,
       },
     });
@@ -521,13 +523,15 @@ export const approveFriend = async (req: AuthRequest, res: Response) => {
   if (outcome.transitioned) {
     const approver = await prisma.user.findUnique({
       where: { id: userId },
-      select: { firstName: true },
+      select: { firstName: true, lastName: true },
     });
+    const creatorId = outcome.relation.createdById ?? outcome.relation.fromUserId;
+    const label = await relationLabelFor(creatorId, outcome.relation.relationTypeCode);
     await createNotification({
-      userId: outcome.relation.createdById ?? outcome.relation.fromUserId,
+      userId: creatorId,
       type: 'RELATION_APPROVED',
       title: 'Friend request approved',
-      message: `${approver?.firstName || 'Someone'} approved your friend request.`,
+      message: `${personName(approver)} approved your friend request as ${label}.`,
       relationId: outcome.relation.id,
     });
   }
@@ -565,7 +569,8 @@ export const rejectFriend = async (req: AuthRequest, res: Response) => {
         createdById: true,
         status: true,
         category: true,
-        toUser: { select: { firstName: true } },
+        relationTypeCode: true,
+        toUser: { select: { firstName: true, lastName: true } },
       },
     });
     if (!relation || relation.toUserId !== userId || relation.category !== 'FRIEND') {
@@ -582,7 +587,7 @@ export const rejectFriend = async (req: AuthRequest, res: Response) => {
     });
     const updated = await tx.relation.findUniqueOrThrow({
       where: { id },
-      include: { toUser: { select: { firstName: true } } },
+      include: { toUser: { select: { firstName: true, lastName: true } } },
     });
     if (changed.count === 0 && updated.status !== 'REJECTED') {
       throw badRequest('Request was approved before it could be rejected');
@@ -591,11 +596,13 @@ export const rejectFriend = async (req: AuthRequest, res: Response) => {
   });
 
   if (outcome.transitioned) {
+    const creatorId = outcome.relation.createdById ?? outcome.relation.fromUserId;
+    const label = await relationLabelFor(creatorId, outcome.relation.relationTypeCode);
     await createNotification({
-      userId: outcome.relation.createdById ?? outcome.relation.fromUserId,
+      userId: creatorId,
       type: 'RELATION_REJECTED',
       title: 'Friend request rejected',
-      message: `${outcome.relation.toUser?.firstName || 'Someone'} rejected your friend request.`,
+      message: `${personName(outcome.relation.toUser)} rejected your friend request as ${label}.`,
       relationId: outcome.relation.id,
     });
   }
@@ -631,8 +638,8 @@ export const deleteFriend = async (req: AuthRequest, res: Response) => {
         category: true,
         relationTypeCode: true,
         relationType: { select: { reciprocalCode: true } },
-        fromUser: { select: { firstName: true, isAlive: true } },
-        toUser: { select: { firstName: true, isAlive: true } },
+        fromUser: { select: { firstName: true, lastName: true, isAlive: true } },
+        toUser: { select: { firstName: true, lastName: true, isAlive: true } },
       },
     });
     if (!relation || relation.category !== 'FRIEND') throw notFound('Friend not found');
@@ -691,11 +698,15 @@ export const deleteFriend = async (req: AuthRequest, res: Response) => {
         ? outcome.relation.toUser
         : outcome.relation.fromUser;
       if (otherUserId !== userId && targetUser?.isAlive !== false) {
+        const label = await relationLabelFor(
+          otherUserId,
+          await codeOfReaderOnRow(outcome.relation, otherUserId)
+        );
         await createNotification({
           userId: otherUserId,
           type: 'RELATION_REJECTED',
           title: 'Friend removed',
-          message: `${remover?.firstName || 'Someone'} has removed you from their friend list.`,
+          message: `${personName(remover)} has removed you as ${label} from their friend list.`,
         });
       }
     } catch (notificationError) {
@@ -919,7 +930,7 @@ export const createFriend = async (req: AuthRequest, res: Response) => {
         userId: relatedUser.id,
         type: 'RELATION_REQUEST',
         title: 'New friend request',
-        message: `${authUser?.firstName || 'Someone'} has sent you a friend request.`,
+        message: `${personName(authUser)} has added you as ${await relationLabelFor(relatedUser.id, relationTypeCode)} in their friend list. Please approve to connect.`,
         relationId: relation.id,
       });
     }
@@ -929,7 +940,7 @@ export const createFriend = async (req: AuthRequest, res: Response) => {
       userId: userId,
       type: 'RELATION_REQUEST',
       title: 'Friend request sent',
-      message: `You added ${firstName}. Waiting for approval.`,
+      message: `You added ${firstName} as ${await relationLabelFor(userId, relationTypeCode)}. Waiting for approval.`,
       relationId: relation.id,
     });
   }

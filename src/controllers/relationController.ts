@@ -33,6 +33,8 @@ import {
 import { badRequest, forbidden, notFound, unauthenticated } from '../lib/errors';
 import { createLogger } from '../lib/logger';
 import { resolveBirthday } from '../utils/birthday';
+import { attachSpouseDrafts } from '../services/spouseDraftService';
+import { codeOfReaderOnRow, personName, relationLabelFor } from '../services/relationNotificationText';
 
 const log = createLogger('relations');
 
@@ -639,6 +641,48 @@ export const createRelation = async (req: AuthRequest, res: Response) => {
       }
     }
 
+    const body = await linkFamilyMember({
+      userId,
+      lang,
+      fromUserId,
+      relatedUser,
+      relType,
+      relationTypeCode,
+      customName,
+      customPhotoUrl,
+      visualSide,
+      isPersonAlive,
+      displayFirstName: firstName,
+    });
+    return res.status(201).json(body);
+  }
+};
+
+/**
+ * Saves a FAMILY relation from `fromUserId` (the placement anchor) to an
+ * already-resolved `relatedUser`, awards points and sends the request
+ * notifications. Shared by `createRelation` (manual add) and the spouse-draft
+ * "Add" action, so both follow exactly the same status / approval rules.
+ */
+export async function linkFamilyMember(args: {
+  userId: string;
+  lang: string;
+  fromUserId: string;
+  relatedUser: { id: string; isAlive: boolean | null; phone: string | null };
+  relType: any;
+  relationTypeCode: string;
+  customName?: string | null;
+  customPhotoUrl?: string | null;
+  visualSide?: string | null;
+  isPersonAlive: boolean;
+  displayFirstName?: string | null;
+}) {
+  const {
+    userId, lang, fromUserId, relatedUser, relType, relationTypeCode,
+    customName, customPhotoUrl, visualSide, isPersonAlive,
+  } = args;
+  const firstName = args.displayFirstName || 'your relative';
+  {
     if (relatedUser.id === fromUserId) {
       throw badRequest('Cannot create relation with yourself');
     }
@@ -773,11 +817,14 @@ export const createRelation = async (req: AuthRequest, res: Response) => {
     // Send notifications for alive relatives if points were awarded or if this is a re-created request and not already approved
     if (!isBlocked && isPersonAlive && !hasPriorApproval && (scoreUpdate.applied || isRecreating)) {
       if (relatedUser.phone) {
+        // Say WHICH relation, in the recipient's own relation language
+        // (e.g. "Prathamesh Zad has added you as Wife to their family tree").
+        const recipientLabel = await relationLabelFor(relatedUser.id, relationTypeCode);
         await createNotification({
           userId: relatedUser.id,
           type: 'RELATION_REQUEST',
           title: 'New relation request',
-          message: `${authUser?.firstName || 'Someone'} has added you to their family tree.`,
+          message: `${personName(authUser)} has added you as ${recipientLabel} to their family tree. Please approve to connect.`,
           relationId: relation.id,
         });
       }
@@ -786,7 +833,7 @@ export const createRelation = async (req: AuthRequest, res: Response) => {
         userId: userId,
         type: 'RELATION_REQUEST',
         title: 'Request Sent',
-        message: `You added ${firstName}. Waiting for approval.`,
+        message: `You added ${firstName} as ${await relationLabelFor(userId, relationTypeCode)}. Waiting for approval.`,
         relationId: relation.id,
       });
     }
@@ -794,13 +841,13 @@ export const createRelation = async (req: AuthRequest, res: Response) => {
     await TreeCacheService.invalidateUserTree(fromUserId, relatedUser.id, userId);
     emitScoreUpdate(scoreUpdate);
 
-    return res.status(201).json({
+    return {
       ...relation,
       relationType: { code: relationTypeCode, label: displayLabel },
       score: scoreUpdate,
-    });
+    };
   }
-};
+}
 
 export const approveRelation = async (req: AuthRequest, res: Response) => {
   const userId = req.user?.id;
@@ -817,6 +864,7 @@ export const approveRelation = async (req: AuthRequest, res: Response) => {
         createdById: true,
         status: true,
         category: true,
+        relationTypeCode: true,
         hiddenByUserIds: true,
       },
     });
@@ -888,13 +936,16 @@ export const approveRelation = async (req: AuthRequest, res: Response) => {
   if (outcome.transitioned) {
     const approver = await prisma.user.findUnique({
       where: { id: userId },
-      select: { firstName: true },
+      select: { firstName: true, lastName: true },
     });
+    const creatorId = outcome.relation.createdById ?? outcome.relation.fromUserId;
+    // The row's code is what the approver is to the person who added them.
+    const label = await relationLabelFor(creatorId, outcome.relation.relationTypeCode);
     await createNotification({
-      userId: outcome.relation.createdById ?? outcome.relation.fromUserId,
+      userId: creatorId,
       type: 'RELATION_APPROVED',
       title: 'Relation approved',
-      message: `${approver?.firstName || 'Your family member'} approved your request.`,
+      message: `${personName(approver, 'Your family member')} approved your request as ${label}.`,
       relationId: outcome.relation.id,
     });
   }
@@ -927,7 +978,8 @@ export const rejectRelation = async (req: AuthRequest, res: Response) => {
         createdById: true,
         status: true,
         category: true,
-        toUser: { select: { firstName: true } },
+        relationTypeCode: true,
+        toUser: { select: { firstName: true, lastName: true } },
       },
     });
     if (!relation || relation.toUserId !== userId || relation.category !== 'FAMILY') {
@@ -944,7 +996,7 @@ export const rejectRelation = async (req: AuthRequest, res: Response) => {
     });
     const updated = await tx.relation.findUniqueOrThrow({
       where: { id },
-      include: { toUser: { select: { firstName: true } } },
+      include: { toUser: { select: { firstName: true, lastName: true } } },
     });
     if (changed.count === 0 && updated.status !== 'REJECTED') {
       throw badRequest('Request was approved before it could be rejected');
@@ -953,11 +1005,13 @@ export const rejectRelation = async (req: AuthRequest, res: Response) => {
   });
 
   if (outcome.transitioned) {
+    const creatorId = outcome.relation.createdById ?? outcome.relation.fromUserId;
+    const label = await relationLabelFor(creatorId, outcome.relation.relationTypeCode);
     await createNotification({
-      userId: outcome.relation.createdById ?? outcome.relation.fromUserId,
+      userId: creatorId,
       type: 'RELATION_REJECTED',
       title: 'Relation rejected',
-      message: `${outcome.relation.toUser?.firstName || 'User'} rejected your request.`,
+      message: `${personName(outcome.relation.toUser, 'User')} rejected your request as ${label}.`,
       relationId: outcome.relation.id,
     });
   }
@@ -1281,7 +1335,20 @@ export const getFullTree = async (req: AuthRequest, res: Response) => {
   const maxDepth = Number(req.query.depth) || 10;
   const category = req.query.category as string;
 
-  const { value: responseData, hit } = await loadFullTree(userId, lang, maxDepth, category);
+  const { value, hit } = await loadFullTree(userId, lang, maxDepth, category);
+
+  // Spouse drafts are computed per request, outside the cache: the spouse
+  // editing their own tree never invalidates this viewer's cached tree.
+  let responseData: any = value;
+  if (!category || category === 'FAMILY') {
+    try {
+      const registry = await getRelationTypeRegistry();
+      responseData = await attachSpouseDrafts(userId, lang, value as any, registry);
+    } catch (err) {
+      // Drafts are a convenience; never fail the whole tree because of them.
+      log.warn({ userId, err }, 'Failed to attach spouse drafts');
+    }
+  }
 
   // Lets clients and dashboards see cache effectiveness without extra tooling.
   res.setHeader('X-Cache', hit ? 'HIT' : 'MISS');
@@ -1970,11 +2037,16 @@ export const deleteRelation = async (req: AuthRequest, res: Response) => {
         ? outcome.relation.toUser
         : outcome.relation.fromUser;
       if (otherUserId !== userId && targetUser?.isAlive !== false) {
+        // What the removed person was to the remover, in their own language.
+        const label = await relationLabelFor(
+          otherUserId,
+          await codeOfReaderOnRow(outcome.relation, otherUserId)
+        );
         await createNotification({
           userId: otherUserId,
           type: 'RELATION_REJECTED',
           title: 'Connection removed',
-          message: `${remover?.firstName || 'Someone'} has removed you from their family tree.`,
+          message: `${personName(remover)} has removed you as ${label} from their family tree.`,
         });
       }
     } catch (notificationError) {

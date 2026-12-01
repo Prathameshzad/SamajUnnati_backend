@@ -5,6 +5,7 @@ import { pickTranslationLabel } from './relationTypeRegistry';
 import { TreeCacheService } from './treeCacheService';
 import { emitToUser } from '../lib/socket';
 import { createLogger } from '../lib/logger';
+import { relationLabelFor } from './relationNotificationText';
 
 const log = createLogger('relationReconnect');
 
@@ -256,7 +257,8 @@ export async function syncPendingRelationsForUser(userId: string, rawPhone?: str
     const creatorName = creator.firstName
       ? `${creator.firstName}${creator.lastName ? ' ' + creator.lastName : ''}`
       : 'A family member';
-    const label = resolveLabel(rel.relationType, user.appLanguage || 'mr');
+    // In the recipient's own relation language (relationLanguage, then app language).
+    const label = await relationLabelFor(userId, rel.relationTypeCode);
     const title = 'New relation request';
     const message = `${creatorName} has added you as ${label} to their family tree. Please approve to connect.`;
 
@@ -285,7 +287,8 @@ export async function syncPendingRelationsForUser(userId: string, rawPhone?: str
       ? `${user.firstName}${user.lastName ? ' ' + user.lastName : ''}`
       : 'Your relative';
     const creatorTitle = `${registeredPersonName} joined Samajunnati`;
-    const creatorMessage = `${registeredPersonName} is now on Samajunnati! Your connection request has been sent for their approval.`;
+    const creatorLabel = await relationLabelFor(creator.id, rel.relationTypeCode);
+    const creatorMessage = `${registeredPersonName} is now on Samajunnati! Your request as ${creatorLabel} has been sent for their approval.`;
 
     const existingCreatorNotif = await prisma.notification.findFirst({
       where: {

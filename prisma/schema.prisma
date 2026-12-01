@@ -73,6 +73,7 @@ model User {
   Relation_Relation_createdByIdToUser Relation[]           @relation("Relation_createdByIdToUser")
   relationsFrom                       Relation[]           @relation("UserRelationsFrom")
   relationsTo                         Relation[]           @relation("UserRelationsTo")
+  dismissedSpouseDrafts               DismissedSpouseDraft[]
   stories                             Story[]
   storyViews                          StoryView[]
   pushTokens                          PushToken[]
@@ -140,6 +141,7 @@ model Relation {
    */
   approvedAt                      DateTime?
   notifications                   Notification[]
+  dismissedAsDraftBy              DismissedSpouseDraft[]
   User_Relation_createdByIdToUser User?            @relation("Relation_createdByIdToUser", fields: [createdById], references: [id])
   fromUser                        User             @relation("UserRelationsFrom", fields: [fromUserId], references: [id])
   relationType                    RelationType     @relation(fields: [relationTypeCode], references: [code])
@@ -169,6 +171,22 @@ model Relation {
   // badgeService.getUserBadgeData filters `category IN (...) AND status = CONFIRMED
   // AND deletedAt IS NULL`, run on every getMe/getUserById/getRelationCounts call.
   @@index([category, status, deletedAt])
+}
+
+/// A spouse draft the user removed ("-" on a draft card). `relationId` is the
+/// spouse's own relation row the draft came from (or the spouse relation itself
+/// when the spouse was the draft). Drafts that hang from a removed draft are
+/// hidden too, because their anchor is no longer on the canvas.
+model DismissedSpouseDraft {
+  id         String   @id @default(uuid())
+  userId     String
+  relationId String
+  createdAt  DateTime @default(now())
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  relation   Relation @relation(fields: [relationId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, relationId])
+  @@index([userId])
 }
 
 model Notification {

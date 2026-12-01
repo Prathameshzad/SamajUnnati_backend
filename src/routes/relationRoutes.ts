@@ -22,6 +22,7 @@ import {
   getGraphChunk,
   initWorldCoords,
 } from '../controllers/relationController';
+import { addSpouseDraft, dismissSpouseDraft } from '../controllers/spouseDraftController';
 import {
   checkAcceptedByPhoneSchema,
   createRelationSchema,
@@ -71,6 +72,10 @@ router.get(
 );
 
 router.post('/', writeLimiter, validate(createRelationSchema), asyncHandler(createRelation));
+// Turn a spouse draft (a relative from the spouse's tree) into a real request.
+router.post('/drafts/:id/add', writeLimiter, validate(relationIdSchema), asyncHandler(addSpouseDraft));
+// Remove a draft (and every draft that hangs from it) from the viewer's tree.
+router.post('/drafts/:id/dismiss', writeLimiter, validate(relationIdSchema), asyncHandler(dismissSpouseDraft));
 router.post('/:id/approve', writeLimiter, validate(relationIdSchema), asyncHandler(approveRelation));
 router.post('/:id/reject', writeLimiter, validate(relationIdSchema), asyncHandler(rejectRelation));
 router.post('/:id/unfollow', writeLimiter, validate(relationIdSchema), asyncHandler(unfollowRelation));
